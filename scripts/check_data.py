@@ -1,32 +1,41 @@
-"""
-Check and visualize the SPXW option chains downloaded in ./chains/.
+"""Check and visualize the SPXW option chains downloaded in data/chains/.
 
-Usage (from the "option data" folder):
-  uv run python check_data.py                      # summary table of all events
-  uv run python check_data.py FOMC_2024-07-31      # summary + plots for one event
+Usage (from the repo root; matplotlib and pyarrow are added with `--with`):
+  # summary table of all events
+  uv run --with matplotlib --with pyarrow python scripts/check_data.py
+  # summary + plots for one event
+  uv run --with matplotlib --with pyarrow python scripts/check_data.py FOMC_2024-07-31
 
-The summary is also saved to summary.csv, the plots to plots/{event_id}.png.
+The summary is also saved to data/summary.csv, the plots to
+data/plots/{event_id}.png.
 """
+
 import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import pandas as pd
 
-CHAINS = Path("chains")
-PLOTS = Path("plots")
-EXPECTED_MINUTES = {"CPI": 11, "NFP": 11, "FOMC": 10}  # see download_events_def.py
-MIN_CONTRACTS = 100       # fewer contracts than this -> suspicious
-MIN_TWO_SIDED = 20        # fewer strikes with bid > 0 on both calls and puts at the last minute -> suspicious
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / "data"
+CHAINS = DATA / "chains"
+PLOTS = DATA / "plots"
+EXPECTED_MINUTES = {"CPI": 11, "NFP": 11, "FOMC": 10}  # see download_events.py
+# fewer contracts than this -> suspicious
+MIN_CONTRACTS = 100
+# fewer strikes with bid > 0 on both calls and puts at the last minute -> suspicious
+MIN_TWO_SIDED = 20
 
-events = pd.read_csv("events.csv").set_index("event_id")
+events = pd.read_csv(DATA / "events.csv").set_index("event_id")
 
 
 def load(event_id):
+    """Load the raw chain of one event."""
     return pd.read_parquet(CHAINS / f"{event_id}.parquet")
 
 
 def summarize(event_id, df):
+    """Return summary statistics and quality flags for one event's chain."""
     e = events.loc[event_id]
     bid, ask = df["bid_px_00"], df["ask_px_00"]
     minutes = df["ts_recv"].nunique()
@@ -36,9 +45,11 @@ def summarize(event_id, df):
     expiries = df["expiration"].dt.strftime("%Y-%m-%d").unique()
 
     last = df[df["ts_recv"] == df["ts_recv"].max()]
-    quoted = last[last["bid_px_00"] > 0]  # NaN > 0 is False, so NaN bids are excluded too
-    two_sided = len(set(quoted.loc[quoted.instrument_class == "C", "strike_price"])
-                    & set(quoted.loc[quoted.instrument_class == "P", "strike_price"]))
+    # NaN > 0 is False, so NaN bids are excluded too
+    quoted = last[last["bid_px_00"] > 0]
+    call_strikes = set(quoted.loc[quoted.instrument_class == "C", "strike_price"])
+    put_strikes = set(quoted.loc[quoted.instrument_class == "P", "strike_price"])
+    two_sided = len(call_strikes & put_strikes)
 
     row = {
         "event_id": event_id,
@@ -48,8 +59,10 @@ def summarize(event_id, df):
         "puts": df.loc[df.instrument_class == "P", "instrument_id"].nunique(),
         "strikes": df["strike_price"].nunique(),
         "minutes": minutes,
-        "missing_bars": df["instrument_id"].nunique() * minutes - len(df),  # contract-minutes with no row
-        "no_bid": int((bid.isna() | (bid == 0)).sum()),  # far OTM: no bid (0 in older files, NaN in newer)
+        # contract-minutes with no row
+        "missing_bars": df["instrument_id"].nunique() * minutes - len(df),
+        # far OTM: no bid (0 in older files, NaN in newer)
+        "no_bid": int((bid.isna() | (bid == 0)).sum()),
         "nan_ask": int(ask.isna().sum()),
         "crossed": int((ask < bid).sum()),
         "two_sided_strikes_last": two_sided,
@@ -79,6 +92,7 @@ def summarize(event_id, df):
 
 
 def summary_table():
+    """Summarize every available event, print the table and save summary.csv."""
     rows = []
     for event_id, e in events.iterrows():
         if e["data_status"] != "available":
@@ -88,23 +102,28 @@ def summary_table():
             continue
         rows.append(summarize(event_id, load(event_id)))
     table = pd.DataFrame(rows).set_index("event_id")
-    table = table[[c for c in table.columns if c != "flags"] + ["flags"]].astype({"flags": "string"})
+    cols = [c for c in table.columns if c != "flags"] + ["flags"]
+    table = table[cols].astype({"flags": "string"})
     num = table.columns.drop("flags")
     table[num] = table[num].astype("Int64")
-    table.to_csv("summary.csv")
+    table.to_csv(DATA / "summary.csv")
 
-    pd.set_option("display.width", 200, "display.max_rows", 500, "display.max_columns", 20)
+    pd.set_option(
+        "display.width", 200, "display.max_rows", 500, "display.max_columns", 20
+    )
     print(table.to_string())
     bad = table[table["flags"].fillna("") != ""]
     print(f"\n{len(table)} events checked, {len(bad)} flagged:")
     print(bad["flags"].to_string() if len(bad) else "  none")
-    print("\nSaved summary.csv")
+    print(f"\nSaved {DATA / 'summary.csv'}")
 
 
 def plot_event(event_id):
+    """Plot mid prices and bid-ask spreads at the last bar of one event."""
     df = load(event_id)
     last_ts = df["ts_recv"].max()
-    last = df[(df["ts_recv"] == last_ts) & (df["bid_px_00"] > 0)].copy()  # only quotes with a real bid
+    # only quotes with a real bid
+    last = df[(df["ts_recv"] == last_ts) & (df["bid_px_00"] > 0)].copy()
     last["mid"] = (last["bid_px_00"] + last["ask_px_00"]) / 2
     last["spread"] = last["ask_px_00"] - last["bid_px_00"]
     calls = last[last.instrument_class == "C"].sort_values("strike_price")
@@ -112,7 +131,8 @@ def plot_event(event_id):
 
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 8), sharex=True)
     t_et = last_ts.tz_convert("America/New_York").strftime("%Y-%m-%d %H:%M ET")
-    fig.suptitle(f"{event_id}  |  last bar {t_et}  |  expiry {events.loc[event_id, 'expiry_date']}")
+    expiry = events.loc[event_id, "expiry_date"]
+    fig.suptitle(f"{event_id}  |  last bar {t_et}  |  expiry {expiry}")
 
     ax1.plot(calls.strike_price, calls.mid, ".-", label="call")
     ax1.plot(puts.strike_price, puts.mid, ".-", label="put")
@@ -128,7 +148,7 @@ def plot_event(event_id):
     ax2.legend()
     ax2.grid(alpha=0.3)
 
-    PLOTS.mkdir(exist_ok=True)
+    PLOTS.mkdir(parents=True, exist_ok=True)
     out = PLOTS / f"{event_id}.png"
     fig.savefig(out, dpi=120, bbox_inches="tight")
     print(f"Saved {out}")

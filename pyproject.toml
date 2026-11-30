@@ -32,7 +32,7 @@ packages = ["src/oid"]
 [tool.ruff]
 line-length = 88
 target-version = "py312"
-src = ["src", "tests"]
+src = ["src", "tests", "scripts"]
 
 [tool.ruff.lint]
 select = [
@@ -56,6 +56,8 @@ convention = "numpy"
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["D"]
 "notebooks/**" = ["D", "T20"]
+# command-line scripts outside the package: printing is their output
+"scripts/**" = ["T20"]
 
 [tool.mypy]
 python_version = "3.12"
