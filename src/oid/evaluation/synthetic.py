@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from ctypes import Array
 from datetime import datetime
 from typing import Any
 
 import numpy as np
-from numpy.typing import ArrayLike
 import pandas as pd
+from numpy.typing import ArrayLike
 
 from oid.data.chain import time_to_expiry
 from oid.evaluation.models import MODELS
