@@ -30,7 +30,13 @@ def time_to_expiry(as_of: datetime, expiry: datetime) -> float:
     ValueError
         If a datetime is naive or if expiry <= as_of.
     """
-    raise NotImplementedError
+    if as_of.tzinfo is None or expiry.tzinfo is None:
+        raise ValueError("datetimes must be timezone-aware")
+    
+    if expiry <= as_of:
+        raise ValueError("expiry must be after as_of")
+    
+    return (expiry - as_of).total_seconds() / (365 * 24 * 3600)
 
 
 def clean_chain(
@@ -57,4 +63,11 @@ def clean_chain(
     pd.DataFrame
         Cleaned chain with the same columns.
     """
-    raise NotImplementedError
+
+    df = chain.dropna(subset=["bid", "ask"])
+    df = df[(df["bid"] > min_bid) & (df["ask"] >= df["bid"])]
+    df = df[(df["ask"] - df["bid"]) / df["mid"] <= max_rel_spread]
+    df = df.drop_duplicates(subset=["strike", "option_type"])
+    
+    return df.sort_values(["option_type", "strike"]).reset_index(drop=True)
+
