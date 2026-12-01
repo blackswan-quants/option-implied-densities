@@ -11,7 +11,7 @@ def fit_svi(
     k: FloatArray,
     w: FloatArray,
     weights: FloatArray,
-    T: float,  # noqa: N803
+    T: float,
 ) -> SVIParams:
     """Fit raw SVI to total variance w(k) by weighted least squares.
 

@@ -7,9 +7,9 @@ import pandas as pd
 
 def implied_vols(
     chain: pd.DataFrame,
-    F: float,  # noqa: N803
+    F: float,
     r: float,
-    T: float,  # noqa: N803
+    T: float,
     weighting: str = "inv_spread",
 ) -> pd.DataFrame:
     """Compute Black-76 implied vols of OTM options only.

@@ -56,6 +56,9 @@ convention = "numpy"
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["D"]
 "notebooks/**" = ["D", "T20"]
+"src/oid/evaluation/*" = ["N803", "N806"]
+"src/oid/pricing/*" = ["N803", "N806"]
+"src/oid/density/*" = ["N803", "N806"]
 # command-line scripts outside the package: printing is their output
 "scripts/**" = ["T20"]
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 
 
-def implied_forward(chain: pd.DataFrame, r: float, T: float) -> float:  # noqa: N803
+def implied_forward(chain: pd.DataFrame, r: float, T: float) -> float:
     """Compute the forward F from put-call parity C - P = D (F - K).
 
     Uses the strikes where both a call and a put are quoted, closest to the
@@ -28,7 +28,7 @@ def implied_forward(chain: pd.DataFrame, r: float, T: float) -> float:  # noqa: 
     raise NotImplementedError
 
 
-def atm_quotes(chain: pd.DataFrame, F: float) -> pd.DataFrame:  # noqa: N803
+def atm_quotes(chain: pd.DataFrame, F: float) -> pd.DataFrame:
     """Get the call and put quotes at the two strikes bracketing F.
 
     Both strikes must have a call and a put.

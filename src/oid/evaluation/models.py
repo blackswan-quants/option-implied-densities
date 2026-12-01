@@ -38,13 +38,10 @@ def bs_prices(
     return black_prices(F, K, T, r, sigma)
 
 
-def bs_density(
-    k: FloatArray, F: float, T: float, r: float, sigma: float
-) -> FloatArray:
+def bs_density(k: FloatArray, F: float, T: float, r: float, sigma: float) -> FloatArray:
     """Exact density of k = ln(S_T/F) under Black-Scholes."""
     v = sigma * np.sqrt(T)
     return np.asarray(norm.pdf(k, loc=-0.5 * v**2, scale=v))
-    
 
 
 # ---------- Mixed lognormals ----------
@@ -64,7 +61,7 @@ def _mixture_check(
         raise ValueError("weights must be non-negative and sum to 1")
     if np.any(s <= 0):
         raise ValueError("sigmas must be positive")
-    
+
     return w, s, h
 
 
@@ -74,7 +71,6 @@ def _mixture_forwards(
     """Forward of each component, normalised so that sum(w_i F_i) = F."""
     F_i = F * np.exp(shifts)
     return np.asarray(F_i * F / np.sum(weights * F_i), dtype=float)
-   
 
 
 def mixture_prices(
@@ -117,6 +113,7 @@ def mixture_density(
         v = si * np.sqrt(T)
         out += wi * norm.pdf(k, loc=np.log(fi / F) - 0.5 * v**2, scale=v)
     return out
+
 
 # ---------- Register ----------
 
