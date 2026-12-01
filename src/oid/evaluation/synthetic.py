@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from ctypes import Array
 from datetime import datetime
 from typing import Any
 
 import numpy as np
+from numpy.typing import ArrayLike
 import pandas as pd
 
 from oid.data.chain import time_to_expiry
@@ -93,7 +95,7 @@ def make_synthetic_chain(
     )
 
     # True density computation
-    def true_density(k: FloatArray) -> FloatArray:
-        return density_fn(k, F, T, r, **params)
+    def true_density(k: ArrayLike) -> FloatArray:
+        return density_fn(np.asarray(k, dtype=float), F, T, r, **params)
 
     return chain, true_density
