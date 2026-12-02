@@ -76,6 +76,8 @@ def fit_svi(
             )
             if best is None or res.fun < best.fun:
                 best = res
+    if best is None:
+        raise RuntimeError("SVI fit failed: no optimisation was run")
 
     return to_params(best.x)
 
