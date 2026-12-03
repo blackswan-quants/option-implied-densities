@@ -85,7 +85,7 @@ def make_synthetic_chain(
     # Build the chain
     chain = pd.DataFrame(
         {
-            "option_type": ["call"] * len(strikes) + ["put"] * len(strikes),
+            "option_type": ["C"] * len(strikes) + ["P"] * len(strikes),
             "strike": np.concatenate([strikes, strikes]),
             "bid": np.concatenate([call_bid, put_bid]),
             "ask": np.concatenate([call_ask, put_ask]),
