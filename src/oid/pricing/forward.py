@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
+
+_N_PAIRS = 5
+"""Number of call-put pairs closest to the money used for F."""
 
 
 def implied_forward(chain: pd.DataFrame, r: float, T: float) -> float:
@@ -24,8 +28,33 @@ def implied_forward(chain: pd.DataFrame, r: float, T: float) -> float:
     -------
     float
         Forward, index points.
+
+    Raises
+    ------
+    ValueError
+        If no strike has both a call and a put.
+
+    Notes
+    -----
+    Parity holds at every strike, so each strike with both quotes gives an
+    estimate F_K = K + exp(rT) (C - P). Away from the money one of the two
+    options is deep in the money, with wider spreads and staler quotes, so
+    only the _N_PAIRS pairs with the smallest |C - P| = D |F - K| are kept:
+    they are the strikes closest to F, found without knowing F. The median of
+    their F_K is robust to a minority of bad quotes. Pairs with a missing mid
+    are dropped.
     """
-    raise NotImplementedError
+    calls = chain.loc[chain["option_type"] == "C", ["strike", "mid"]]
+    puts = chain.loc[chain["option_type"] == "P", ["strike", "mid"]]
+    pairs = calls.merge(puts, on="strike", suffixes=("_c", "_p")).dropna()
+    if pairs.empty:
+        raise ValueError("no strike has both a call and a put")
+
+    diff = pairs["mid_c"] - pairs["mid_p"]
+    forwards = pairs["strike"] + np.exp(r * T) * diff
+
+    near = diff.abs().nsmallest(_N_PAIRS).index
+    return float(forwards.loc[near].median())
 
 
 def atm_quotes(chain: pd.DataFrame, F: float) -> pd.DataFrame:
