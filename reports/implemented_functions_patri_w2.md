@@ -33,9 +33,19 @@ Example:
 
 ```python
 chain, q = make_synthetic_chain(
-    {"name": "mixture", "S0": 5000.0, "weights": [0.7, 0.3], "sigmas": [0.12, 0.25], "shifts": [0.01, -0.02]},
+    {
+        "name": "mixture",
+        "S0": 5000.0,
+        "weights": [0.7, 0.3],
+        "sigmas": [0.12, 0.25],
+        "shifts": [0.01, -0.02],
+    },
     strikes=np.arange(4000, 6001, 5.0),
-    as_of=..., expiry=..., r=0.04, noise=0.05, seed=1,
+    as_of=...,
+    expiry=...,
+    r=0.04,
+    noise=0.05,
+    seed=1,
 )
 ```
 
