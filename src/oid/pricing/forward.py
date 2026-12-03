@@ -73,5 +73,32 @@ def atm_quotes(chain: pd.DataFrame, F: float) -> pd.DataFrame:
     -------
     pd.DataFrame
         Two rows, columns as in DensityResult.atm_quotes.
+
+    Raises
+    ------
+    ValueError
+        If there is no strike with both a call and a put on each side of F
+        (F outside the strike range, fewer than two such strikes, F NaN).
+
+    Notes
+    -----
+    K1 is the largest strike <= F and K2 the smallest strike > F, so if F
+    equals a strike, that strike is K1. Strikes where the call or the put
+    is missing, or has a missing quote, are skipped.
     """
-    raise NotImplementedError
+    cols = ["bid", "ask", "mid"]
+    calls = chain.loc[chain["option_type"] == "C", ["strike", *cols]]
+    puts = chain.loc[chain["option_type"] == "P", ["strike", *cols]]
+    calls = calls.rename(columns={c: f"call_{c}" for c in cols})
+    puts = puts.rename(columns={c: f"put_{c}" for c in cols})
+    pairs = calls.merge(puts, on="strike").dropna()
+
+    below = pairs["strike"] <= F
+    above = pairs["strike"] > F
+    if not below.any() or not above.any():
+        raise ValueError(
+            f"need a strike with both a call and a put on each side of F = {F}"
+        )
+    i1 = pairs.loc[below, "strike"].idxmax()
+    i2 = pairs.loc[above, "strike"].idxmin()
+    return pairs.loc[[i1, i2]].reset_index(drop=True)
