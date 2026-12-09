@@ -11,14 +11,22 @@ Steps:
    market holidays) are dropped;
 2. percent -> decimal, y = value / 100;
 3. continuous compounding, r = ln(1 + y).
+
+``load_rates`` reads the cleaned file back and ``rate_at`` picks the rate to
+use for a snapshot.
 """
 
 from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 
 RATE_COLUMNS = ["date", "rate"]
+NY = ZoneInfo("America/New_York")
 
 
 def clean_fred_series(raw: pd.DataFrame, series_id: str = "DGS1MO") -> pd.DataFrame:
@@ -63,3 +71,78 @@ def clean_fred_series(raw: pd.DataFrame, series_id: str = "DGS1MO") -> pd.DataFr
         raise ValueError(f"no valid values in {series_id}")
 
     return out.sort_values("date").reset_index(drop=True)
+
+
+def load_rates(path: Path) -> pd.Series:
+    """Read a cleaned rate file written by ``scripts/download_rates.py``.
+
+    Parameters
+    ----------
+    path : Path
+        CSV with columns RATE_COLUMNS, e.g. ``data/rates/DGS1MO.csv``.
+
+    Returns
+    -------
+    pd.Series
+        Continuously compounded rate indexed by date (DatetimeIndex, no time
+        zone), sorted.
+
+    Raises
+    ------
+    ValueError
+        If a column of RATE_COLUMNS is missing.
+    """
+    df = pd.read_csv(path, parse_dates=["date"])
+    missing = [c for c in RATE_COLUMNS if c not in df.columns]
+    if missing:
+        raise ValueError(f"{path.name}: missing columns {missing}")
+
+    return df.set_index("date")["rate"].sort_index()
+
+
+def rate_at(as_of: datetime, rates: pd.Series, max_stale_days: int = 5) -> float:
+    """Return the rate known at as_of: the last one dated before as_of's day.
+
+    FRED publishes the yield of a day only after the close, so the rate of the
+    New York calendar day of as_of itself is not used (no look-ahead). Days
+    without a value (weekends, bond market holidays) are skipped.
+
+    Parameters
+    ----------
+    as_of : datetime
+        Snapshot time, timezone-aware.
+    rates : pd.Series
+        Rates indexed by date, as returned by ``load_rates``.
+    max_stale_days : int
+        Maximum calendar days between the rate's date and as_of's day. With
+        the default 5 a Friday rate is still valid on the Tuesday after a
+        Monday holiday.
+
+    Returns
+    -------
+    float
+        Annual continuously compounded rate.
+
+    Raises
+    ------
+    ValueError
+        If as_of is naive, if no rate is dated before as_of's day or if the
+        last one is older than max_stale_days.
+    """
+    if as_of.tzinfo is None:
+        raise ValueError("as_of must be timezone-aware")
+
+    day = pd.Timestamp(as_of.astimezone(NY).date())
+    before = rates[rates.index < day].dropna()
+    if before.empty:
+        raise ValueError(f"no rate before {day.date()}")
+
+    last_date = before.index[-1]
+    stale = (day - last_date).days
+    if stale > max_stale_days:
+        raise ValueError(
+            f"last rate before {day.date()} is from {last_date.date()}, "
+            f"{stale} days old (max {max_stale_days}): update data/rates/"
+        )
+
+    return float(before.iloc[-1])
