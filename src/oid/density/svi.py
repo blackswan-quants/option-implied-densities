@@ -2,25 +2,53 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import numpy.typing as npt
 from scipy.optimize import minimize
 
 from oid.types import FloatArray, SVIParams
-from typing import Any
 
 
 class SVIFitError(RuntimeError):
     """Raised when the SVI optimiser does not converge to a valid fit."""
 
 
-def fit_svi(k: FloatArray, w: FloatArray, weights: FloatArray, T: float) -> SVIParams:
+def fit_svi(
+    k: FloatArray,
+    w: FloatArray,
+    weights: FloatArray,
+    T: float,
+) -> SVIParams:
     """Fit raw SVI to total variance w(k) by weighted least squares.
 
     Fits in rescaled units (k/s, w/w_atm with s = sqrt(w_atm)) so the same
     initial guess and bounds work for any expiry, then maps back:
     a = w_atm*a~, b = s*b~, rho = rho~, m = s*m~, sigma = s*sigma~.
-    Raises SVIFitError if the optimiser does not converge.
+
+    Parameters
+    ----------
+    k : FloatArray
+        Log-forward-moneyness of the quotes.
+    w : FloatArray
+        Market total implied variance.
+    weights : FloatArray
+        Weight of each quote.
+    T : float
+        Time to expiry in years.
+
+    Returns
+    -------
+    SVIParams
+        Fitted parameters.
+
+    Raises
+    ------
+    ValueError
+        If the inputs cannot be fitted.
+    SVIFitError
+        If no start converges, or the best fit is worse than a flat smile.
     """
     k = np.asarray(k, dtype=float)
     w = np.asarray(w, dtype=float)
@@ -44,12 +72,13 @@ def fit_svi(k: FloatArray, w: FloatArray, weights: FloatArray, T: float) -> SVIP
     wt = w / w_atm
     wn = weights / weights.mean()
 
-    def w_scaled(x):
+    def w_scaled(x: FloatArray) -> FloatArray:
         a, b, rho, m, sigma = x
         d = kt - m
-        return a + b * (rho * d + np.sqrt(d * d + sigma * sigma))
+        out: FloatArray = a + b * (rho * d + np.sqrt(d * d + sigma * sigma))
+        return out
 
-    def objective(x) -> float:
+    def objective(x: FloatArray) -> float:
         return float(np.mean(wn * (w_scaled(x) - wt) ** 2))
 
     constraints: list[dict[str, Any]] = [
@@ -61,12 +90,12 @@ def fit_svi(k: FloatArray, w: FloatArray, weights: FloatArray, T: float) -> SVIP
     kt_min, kt_max = float(kt.min()), float(kt.max())
     span = kt_max - kt_min
     wt_max = float(wt.max())
-    bounds = [
-        (-wt_max, wt_max),               # a~
-        (0.0, 2.0 / s),                  # b~
-        (-0.999, 0.999),                 # rho
+    bounds: list[tuple[float, float]] = [
+        (-wt_max, wt_max),  # a~
+        (0.0, 2.0 / s),  # b~
+        (-0.999, 0.999),  # rho
         (kt_min - span, kt_max + span),  # m~
-        (1e-3, 2.0 * span),              # sigma~
+        (1e-3, 2.0 * span),  # sigma~
     ]
 
     best = None
@@ -76,25 +105,40 @@ def fit_svi(k: FloatArray, w: FloatArray, weights: FloatArray, T: float) -> SVIP
             for b0 in (0.2, 0.6):
                 x0 = [1.0 - b0 * sigma0, b0, rho0, 0.0, sigma0]
                 n_runs += 1
-                res = minimize(objective, x0, method="SLSQP", bounds=bounds,
-                               constraints=constraints,
-                               options={"ftol": 1e-14, "maxiter": 1000})
+                res = minimize(
+                    objective,
+                    x0,
+                    method="SLSQP",
+                    bounds=bounds,
+                    constraints=constraints,
+                    options={"ftol": 1e-14, "maxiter": 1000},
+                )
                 if not (res.success and np.all(np.isfinite(res.x))):
                     continue
                 if best is None or res.fun < best.fun:
                     best = res
     if best is None:
-        raise SVIFitError(f"SVI fit did not converge from any of {n_runs} starts (T={T:.3g})")
+        raise SVIFitError(
+            f"SVI fit did not converge from any of {n_runs} starts (T={T:.3g})"
+        )
 
     # a real fit is never worse than a flat smile; if it is, SLSQP stopped early
     w_flat = float(np.sum(wn * wt) / np.sum(wn))
     flat_obj = float(np.mean(wn * (w_flat - wt) ** 2))
     if best.fun > flat_obj * (1 + 1e-6) + 1e-14:
-        raise SVIFitError(f"SVI fit worse than a flat smile, did not converge (T={T:.3g})")
+        raise SVIFitError(
+            f"SVI fit worse than a flat smile, did not converge (T={T:.3g})"
+        )
 
     a, b, rho, m, sigma = best.x
-    return SVIParams(a=float(w_atm * a), b=float(s * b), rho=float(rho),
-                     m=float(s * m), sigma=float(s * sigma), T=float(T))
+    return SVIParams(
+        a=float(w_atm * a),
+        b=float(s * b),
+        rho=float(rho),
+        m=float(s * m),
+        sigma=float(s * sigma),
+        T=float(T),
+    )
 
 
 def svi_w(params: SVIParams, k: npt.ArrayLike) -> FloatArray:
