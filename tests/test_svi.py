@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy.optimize import OptimizeResult
 
-from oid.density.svi import fit_svi, svi_g, svi_w, svi_w_derivatives
+import oid.density.svi as svi_module
+
+from oid.density.svi import SVIFitError, fit_svi, svi_g, svi_w, svi_w_derivatives
 from oid.types import SVIParams
 
 T = 0.1
@@ -95,3 +98,32 @@ def test_fit_respects_constraints() -> None:
     assert p.sigma > 0
     assert p.a + p.b * p.sigma * np.sqrt(1 - p.rho**2) >= -1e-12  # min w >= 0
     assert p.b * (1 + abs(p.rho)) <= 2 + 1e-9  # Roger Lee bound
+
+
+def _short_smile(T: float, atm_vol: float = 0.15):
+    """Realistic skewed smile at expiry T; k range scales with sqrt(T)."""
+    s = atm_vol * np.sqrt(T)
+    b, rho, m, sig = 0.4, -0.6, 0.3, 1.2
+    a = 1.0 - b * (rho * (-m) + np.sqrt(m**2 + sig**2))
+    p = SVIParams(a=s * s * a, b=s * b, rho=rho, m=s * m, sigma=s * sig, T=T)
+    k = np.linspace(-5 * s, 3 * s, 40)
+    return p, k, svi_w(p, k)
+
+
+@pytest.mark.parametrize("T_short", [d / 365 for d in range(1, 8)] + [1e-4])
+def test_fit_converges_at_realistic_expiries(T_short: float) -> None:
+    _, k, w = _short_smile(T_short)
+    fitted = fit_svi(k, w, np.ones_like(k), T_short)
+    np.testing.assert_allclose(svi_w(fitted, k), w, rtol=1e-4)
+    assert fitted.T == T_short
+
+
+def test_fit_raises_if_not_converged(monkeypatch: pytest.MonkeyPatch) -> None:
+    def failed(fun, x0, **kwargs):
+        return OptimizeResult(x=np.asarray(x0), fun=fun(np.asarray(x0)),
+                              success=False, message="failed")
+
+    monkeypatch.setattr(svi_module, "minimize", failed)
+    _, k, w = _short_smile(2 / 365)
+    with pytest.raises(SVIFitError):
+        fit_svi(k, w, np.ones_like(k), 2 / 365)
