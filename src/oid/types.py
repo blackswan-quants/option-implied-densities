@@ -14,6 +14,8 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
+from oid.density.checks import check_density
+
 FloatArray = npt.NDArray[np.float64]
 """Array of floats."""
 
@@ -90,20 +92,42 @@ class DensityResult:
     ) -> bool:
         """Check whether the snapshot passes the quality checks.
 
-        Default thresholds are proposals, to agree with B.
+        Three checks, in this order:
+
+        1. fit quality: svi_rmse_iv is finite and <= max_rmse_iv;
+        2. butterfly arbitrage: g_min >= -g_tol;
+        3. density on the grid, with check_density: finite values,
+           non-negative, mass within 1 - min_mass of one (both sides).
+
+        Since q = g * exp(-d2**2 / 2) / sqrt(2 pi w), q < 0 exactly where
+        g < 0. Negative values of q accepted by check 2 are set to zero on a
+        copy before check 3; the stored q is not changed. Default thresholds
+        are proposals, to be reviewed after the diagnostics on real data.
 
         Parameters
         ----------
         max_rmse_iv : float
             Maximum allowed svi_rmse_iv.
         min_mass : float
-            Minimum allowed mass_in_grid.
+            Minimum allowed mass_in_grid. check_density also requires
+            mass_in_grid <= 2 - min_mass.
         g_tol : float
-            Numerical tolerance, the check is g_min >= -g_tol.
+            Maximum accepted butterfly arbitrage, the check is
+            g_min >= -g_tol.
 
         Returns
         -------
         bool
-            True if all checks pass.
+            True if all checks pass. Never raises.
         """
-        raise NotImplementedError
+        if not (np.isfinite(self.svi_rmse_iv) and self.svi_rmse_iv <= max_rmse_iv):
+            return False
+        if not self.g_min >= -g_tol:  # also False when g_min is NaN
+            return False
+        # after check 2, only accepted arbitrage is set to zero (NaN is kept)
+        q = np.maximum(self.q, 0.0)
+        try:
+            check_density(self.k_grid, q, mass_tol=1.0 - min_mass)
+        except AssertionError:
+            return False
+        return True
