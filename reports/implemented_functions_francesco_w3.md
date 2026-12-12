@@ -134,7 +134,7 @@ The noisy and mixture tolerances were set after measuring the actual errors, wit
      - the RMSE against the true vol goes down;
      - the RMSE against the market rises by 0.2–2%;
      - fits where the bound is not active are unchanged.
-   - **To decide:** which $\Delta k$ on real data, where the spacing varies. A separate note with figures and code to reproduce is shared with Kamil.
+   - **To decide:** which $\Delta k$ on real data, where the spacing varies.
 2. **`evaluation-plan.md` §2.4** still says "butterfly condition $g(k) \ge 0$". It should become "$g_{min} \ge -g_{tol}$". To update in the final report.
 3. **Diagnostics on real data** (part B, next): for each event, save `ok`, `svi_rmse_iv`, `g_min`, `mass_in_grid`, `n_quotes`, the quotes dropped before the fit, whether $\sigma$ and $\rho$ are on their bounds, and the reason of any exclusion. This will:
    - calibrate `max_rmse_iv` against the bid–ask spread in vol;
