@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
 from scipy.optimize import OptimizeResult
 
 import oid.density.svi as svi_module
+from oid.data.chain import clean_chain, time_to_expiry
+from oid.density.distribution import density, make_k_grid
 from oid.density.svi import SVIFitError, fit_svi, svi_g, svi_w, svi_w_derivatives
+from oid.evaluation.synthetic import make_synthetic_chain
+from oid.pricing.forward import implied_forward
+from oid.pricing.iv import implied_vols
 from oid.types import FloatArray, SVIParams
 
 T = 0.1
@@ -131,3 +138,111 @@ def test_fit_raises_if_not_converged(monkeypatch: pytest.MonkeyPatch) -> None:
     _, k, w = _short_smile(2 / 365)
     with pytest.raises(SVIFitError):
         fit_svi(k, w, np.ones_like(k), 2 / 365)
+
+
+# ---------- sigma floor (needle at k = m on noisy quotes) ----------
+
+
+def _noisy_flat_smile(
+    k: FloatArray, seed: int = 0
+) -> tuple[FloatArray, FloatArray, float]:
+    """Flat 1-day smile (Black-Scholes, vol 15%) with 0.2% noise on w."""
+    t = 1 / 365
+    s = 0.15 * np.sqrt(t)
+    rng = np.random.default_rng(seed)
+    w = s * s * (1 + 2e-3 * rng.standard_normal(k.size))
+    return k, w, t
+
+
+K_NOISY = np.arange(-0.018, 0.0185, 0.001)  # 1-day SPX: 0.001 ~ 5 points
+
+
+def test_sigma_floor_defaults_to_median_spacing() -> None:
+    # dense near the money, sparse in the wings: the median spacing is 0.001
+    k = np.concatenate(
+        [np.arange(-0.03, -0.018, 0.003), K_NOISY, np.arange(0.021, 0.03, 0.003)]
+    )
+    k, w, t = _noisy_flat_smile(k, seed=11)  # a seed where sigma collapses
+    dk = float(np.median(np.diff(k)))
+    assert dk == pytest.approx(0.001)
+    unbounded = fit_svi(k, w, np.ones_like(k), t, sigma_min=1e-5)
+    assert unbounded.sigma == pytest.approx(1e-5)
+    p = fit_svi(k, w, np.ones_like(k), t)
+    assert p.sigma == pytest.approx(dk)
+
+
+def _noisy_bs_quotes() -> tuple[FloatArray, FloatArray, FloatArray, float, Any]:
+    """OTM quotes of a 1-day Black-Scholes chain with 0.02 points of noise.
+
+    The case Francesco found: without the floor sigma ends on ~0, rho on
+    -0.999, and the density has a needle about 24 times the true one.
+    """
+    ny = ZoneInfo("America/New_York")
+    as_of = datetime(2026, 12, 9, 15, 55, tzinfo=ny)
+    expiry = datetime(2026, 12, 10, 16, 0, tzinfo=ny)
+    r = 0.05
+    model = {"name": "bs", "S0": 5000.0, "sigma": 0.15}
+    strikes = np.arange(4800.0, 5201.0, 5.0)
+    chain, true_q = make_synthetic_chain(model, strikes, as_of, expiry, r, 0.02, 1)
+    t = time_to_expiry(as_of, expiry)
+    chain = clean_chain(chain)
+    iv = implied_vols(chain, implied_forward(chain, r, t), r, t)
+    iv = iv[np.isfinite(iv["w"]) & np.isfinite(iv["weight"])]
+    k, w, weight = (iv[c].to_numpy(dtype=float) for c in ("k", "w", "weight"))
+    return k, w, weight, t, true_q
+
+
+def _needle_and_masses(
+    p: SVIParams, k: FloatArray, true_q: Any
+) -> tuple[float, list[float]]:
+    """Max of q / q_true around the vertex, and the grid mass for 2001, 2002 points."""
+    fine = np.linspace(p.m - 5 * p.sigma, p.m + 5 * p.sigma, 2001)
+    needle = float(np.max(density(p, fine) / true_q(fine)))
+    masses = []
+    for n in (2001, 2002):
+        grid = make_k_grid(p, k_min_quoted=k.min(), k_max_quoted=k.max(), n_points=n)
+        masses.append(float(np.trapezoid(density(p, grid), grid)))
+    return needle, masses
+
+
+def test_noisy_chain_has_needle_without_floor() -> None:
+    k, w, weight, t, true_q = _noisy_bs_quotes()
+    tiny = 1e-3 * np.sqrt(np.interp(0.0, k, w))
+    p = fit_svi(k, w, weight, t, sigma_min=tiny)
+    needle, masses = _needle_and_masses(p, k, true_q)
+    assert p.sigma == pytest.approx(tiny, rel=1e-6)
+    assert needle > 10
+    assert abs(masses[0] - masses[1]) > 1e-3  # mass depends on the grid
+
+
+def test_sigma_floor_removes_density_needle() -> None:
+    k, w, weight, t, true_q = _noisy_bs_quotes()
+    p = fit_svi(k, w, weight, t)
+    needle, masses = _needle_and_masses(p, k, true_q)
+    assert p.sigma >= float(np.median(np.diff(k))) * (1 - 1e-9)
+    assert needle < 1.5
+    assert masses[0] == pytest.approx(masses[1], abs=1e-9)
+    assert masses[0] == pytest.approx(1.0, abs=1e-6)
+
+
+def test_sigma_floor_inactive_fit_unchanged() -> None:
+    # when the data identify sigma (here 0.1 >> spacing 0.014), the floor
+    # changes nothing
+    w = svi_w(TRUE, K_GRID)
+    p_default = fit_svi(K_GRID, w, np.ones_like(K_GRID), T)
+    p_tiny = fit_svi(K_GRID, w, np.ones_like(K_GRID), T, sigma_min=1e-6)
+    np.testing.assert_allclose(as_array(p_default), as_array(p_tiny), atol=1e-9)
+
+
+def test_explicit_sigma_min_is_respected() -> None:
+    k, w, t = _noisy_flat_smile(K_NOISY)
+    p = fit_svi(k, w, np.ones_like(k), t, sigma_min=0.004)
+    assert p.sigma >= 0.004 * (1 - 1e-9)
+
+
+@pytest.mark.parametrize("bad", [0.0, -0.001, np.nan, np.inf, 1.0])
+def test_invalid_sigma_min_raises(bad: float) -> None:
+    # 1.0 is above twice the quoted k range
+    k, w, t = _noisy_flat_smile(K_NOISY)
+    with pytest.raises(ValueError, match="sigma_min"):
+        fit_svi(k, w, np.ones_like(k), t, sigma_min=bad)

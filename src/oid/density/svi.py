@@ -20,12 +20,20 @@ def fit_svi(
     w: FloatArray,
     weights: FloatArray,
     T: float,
+    *,
+    sigma_min: float | None = None,
 ) -> SVIParams:
     """Fit raw SVI to total variance w(k) by weighted least squares.
 
     Fits in rescaled units (k/s, w/w_atm with s = sqrt(w_atm)) so the same
     initial guess and bounds work for any expiry, then maps back:
     a = w_atm*a~, b = s*b~, rho = rho~, m = s*m~, sigma = s*sigma~.
+
+    sigma is bounded below by the strike spacing. sigma sets the width of
+    the smile's vertex, and the fit only sees w at the quoted strikes: a
+    vertex narrower than the spacing is not identified by the data, so on
+    noisy quotes sigma could fall to ~0. That puts a kink in w at k = m and,
+    since w''(m) = b / sigma, a needle in the density there.
 
     Parameters
     ----------
@@ -37,6 +45,10 @@ def fit_svi(
         Weight of each quote.
     T : float
         Time to expiry in years.
+    sigma_min : float or None
+        Lower bound on sigma, in units of k. None means the median spacing
+        between consecutive quoted k, the narrowest vertex the quotes can
+        resolve.
 
     Returns
     -------
@@ -63,6 +75,10 @@ def fit_svi(
         raise ValueError("w must be > 0, weights >= 0 and not all zero")
     if not T > 0:
         raise ValueError("T must be positive")
+    if sigma_min is None:
+        sigma_min = float(np.median(np.diff(np.unique(k))))
+    if not (np.isfinite(sigma_min) and sigma_min > 0):
+        raise ValueError("sigma_min must be positive and finite")
 
     # rescale: ATM total variance and ATM std dev
     order = np.argsort(k)
@@ -90,18 +106,21 @@ def fit_svi(
     kt_min, kt_max = float(kt.min()), float(kt.max())
     span = kt_max - kt_min
     wt_max = float(wt.max())
+    sigma_lo = sigma_min / s
+    if not sigma_lo < 2.0 * span:
+        raise ValueError("sigma_min must be below twice the quoted k range")
     bounds: list[tuple[float, float]] = [
         (-wt_max, wt_max),  # a~
         (0.0, 2.0 / s),  # b~
         (-0.999, 0.999),  # rho
         (kt_min - span, kt_max + span),  # m~
-        (1e-3, 2.0 * span),  # sigma~
+        (sigma_lo, 2.0 * span),  # sigma~
     ]
 
     best = None
     n_runs = 0
     for rho0 in (-0.7, -0.3, 0.0, 0.3):
-        for sigma0 in (0.5, 1.5):
+        for sigma0 in (max(0.5, sigma_lo), max(1.5, 2 * sigma_lo)):
             for b0 in (0.2, 0.6):
                 x0 = [1.0 - b0 * sigma0, b0, rho0, 0.0, sigma0]
                 n_runs += 1
