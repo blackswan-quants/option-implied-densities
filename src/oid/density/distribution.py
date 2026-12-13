@@ -9,10 +9,6 @@ from scipy.stats import norm
 from oid.density.svi import svi_g, svi_w, svi_w_derivatives
 from oid.types import FloatArray, SVIParams
 
-# cdf and sf are clipped strictly inside (0, 1) so the PIT is never exactly 0 or 1.
-_P_MIN = float(np.finfo(float).tiny)
-_P_MAX = float(np.nextafter(1.0, 0.0))
-
 
 def _w_and_d2(params: SVIParams, k: npt.ArrayLike) -> tuple[FloatArray, FloatArray]:
     """Compute w(k) and d2(k) = -k / sqrt(w) - sqrt(w) / 2."""
@@ -33,18 +29,66 @@ def _wing_term(params: SVIParams, k: npt.ArrayLike, d2: FloatArray) -> FloatArra
 
 
 def make_k_grid(
-    params: SVIParams, n_sd: float = 10.0, n_points: int = 2001
+    params: SVIParams,
+    n_sd: float = 10.0,
+    n_points: int = 2001,
+    *,
+    n_sd_down: float | None = None,
+    k_min_quoted: float | None = None,
+    k_max_quoted: float | None = None,
 ) -> FloatArray:
-    """Uniform k grid of +/- n_sd ATM standard deviations (ATM sd = sqrt(w(0)))."""
-    if not n_sd > 0:
-        raise ValueError("n_sd must be positive")
+    """Uniform k grid from -n_sd_down to +n_sd ATM standard deviations.
+
+    The ATM standard deviation is sqrt(w(0)). The SPX smile is skewed (the left
+    wing is much fatter), so the grid is asymmetric: by default it goes twice as
+    far on the downside, from -2 * n_sd to +n_sd ATM sd. If the quoted range is
+    given, the grid is also widened to cover it with one ATM sd of margin on
+    each side, so every quote used in the fit lies inside the grid.
+
+    Parameters
+    ----------
+    params : SVIParams
+        Fitted SVI parameters.
+    n_sd : float
+        Upside half-width, in ATM standard deviations.
+    n_points : int
+        Number of grid points (uniform spacing).
+    n_sd_down : float or None
+        Downside half-width, in ATM standard deviations. None means 2 * n_sd.
+    k_min_quoted, k_max_quoted : float or None
+        Smallest and largest k used in the SVI fit (see DensityResult).
+
+    Returns
+    -------
+    FloatArray
+        Strictly increasing grid of k.
+    """
+    if n_sd_down is None:
+        n_sd_down = 2.0 * n_sd
+    if not (n_sd > 0 and n_sd_down > 0):
+        raise ValueError("n_sd and n_sd_down must be positive")
     if n_points < 3:
         raise ValueError("n_points must be at least 3")
+    for k_quoted in (k_min_quoted, k_max_quoted):
+        if k_quoted is not None and not np.isfinite(k_quoted):
+            raise ValueError("k_min_quoted and k_max_quoted must be finite")
+    if (
+        k_min_quoted is not None
+        and k_max_quoted is not None
+        and k_min_quoted > k_max_quoted
+    ):
+        raise ValueError("k_min_quoted must be <= k_max_quoted")
     w0 = float(svi_w(params, [0.0])[0])
     if not w0 > 0:
         raise ValueError("w(0) must be positive")
-    half_width = n_sd * np.sqrt(w0)
-    return np.linspace(-half_width, half_width, n_points)
+    atm_sd = float(np.sqrt(w0))
+    k_lo = -n_sd_down * atm_sd
+    k_hi = n_sd * atm_sd
+    if k_min_quoted is not None:
+        k_lo = min(k_lo, k_min_quoted - atm_sd)
+    if k_max_quoted is not None:
+        k_hi = max(k_hi, k_max_quoted + atm_sd)
+    return np.linspace(k_lo, k_hi, n_points)
 
 
 def density(params: SVIParams, k_grid: FloatArray) -> FloatArray:
@@ -58,17 +102,34 @@ def density(params: SVIParams, k_grid: FloatArray) -> FloatArray:
     return q
 
 
+def _nan_outside_unit_interval(p: npt.ArrayLike) -> FloatArray:
+    """Replace probabilities outside the open interval (0, 1) by NaN.
+
+    The closed-form cdf and sf leave (0, 1) only through rounding in the far
+    tails or through butterfly arbitrage (g < 0). Such a value is not a
+    probability, so it is returned as NaN and the event is dropped downstream.
+    """
+    p = np.asarray(p, dtype=float)
+    return np.asarray(np.where((p > 0) & (p < 1), p, np.nan), dtype=float)
+
+
 def svi_sf(params: SVIParams, k: npt.ArrayLike) -> FloatArray:
-    """Survival function Q(x > k) = N(d2) - phi(d2) w'(k) / (2 sqrt(w(k)))."""
+    """Survival function Q(x > k) = N(d2) - phi(d2) w'(k) / (2 sqrt(w(k))).
+
+    NaN where the formula falls outside (0, 1).
+    """
     k = np.asarray(k, dtype=float)
     _, d2 = _w_and_d2(params, k)
     sf = norm.cdf(d2) - _wing_term(params, k, d2)
-    return np.asarray(np.clip(sf, _P_MIN, _P_MAX), dtype=float)
+    return _nan_outside_unit_interval(sf)
 
 
 def svi_cdf(params: SVIParams, k: npt.ArrayLike) -> FloatArray:
-    """CDF Q(x <= k) = N(-d2) + phi(d2) w'(k) / (2 sqrt(w(k)))."""
+    """CDF Q(x <= k) = N(-d2) + phi(d2) w'(k) / (2 sqrt(w(k))).
+
+    NaN where the formula falls outside (0, 1).
+    """
     k = np.asarray(k, dtype=float)
     _, d2 = _w_and_d2(params, k)
     cdf = norm.cdf(-d2) + _wing_term(params, k, d2)
-    return np.asarray(np.clip(cdf, _P_MIN, _P_MAX), dtype=float)
+    return _nan_outside_unit_interval(cdf)

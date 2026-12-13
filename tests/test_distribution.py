@@ -10,7 +10,7 @@ from scipy.stats import norm
 
 from oid.density.checks import check_density
 from oid.density.distribution import density, make_k_grid, svi_cdf, svi_sf
-from oid.density.svi import fit_svi, svi_w
+from oid.density.svi import fit_svi, svi_w, svi_w_derivatives
 from oid.evaluation.models import (
     black_prices,
     bs_density,
@@ -40,20 +40,70 @@ EXPIRIES = [1 / 365, 7 / 365, 30 / 365, 0.5]
 # ---------- make_k_grid ----------
 
 
-def test_grid_is_symmetric_and_spans_n_sd() -> None:
+ATM_SD = float(np.sqrt(svi_w(REALISTIC, [0.0])[0]))
+
+
+def test_grid_default_is_wider_on_the_downside() -> None:
+    # skewed SPX smile: -2 * n_sd ATM sd on the left, +n_sd on the right
     grid = make_k_grid(REALISTIC, n_sd=10.0, n_points=2001)
-    atm_sd = np.sqrt(svi_w(REALISTIC, [0.0])[0])
     assert grid.shape == (2001,)
     assert np.all(np.diff(grid) > 0)
-    assert grid[0] == pytest.approx(-10 * atm_sd)
-    assert grid[-1] == pytest.approx(10 * atm_sd)
-    assert grid[1000] == pytest.approx(0.0, abs=1e-15)  # odd n_points: k = 0 on grid
+    assert grid[0] == pytest.approx(-20 * ATM_SD)
+    assert grid[-1] == pytest.approx(10 * ATM_SD)
 
 
-@pytest.mark.parametrize(("n_sd", "n_points"), [(0.0, 101), (-1.0, 101), (5.0, 2)])
-def test_grid_rejects_bad_arguments(n_sd: float, n_points: int) -> None:
+def test_grid_explicit_downside_width() -> None:
+    grid = make_k_grid(REALISTIC, n_sd=8.0, n_sd_down=12.0)
+    assert grid[0] == pytest.approx(-12 * ATM_SD)
+    assert grid[-1] == pytest.approx(8 * ATM_SD)
+
+
+def test_grid_tails_hold_negligible_mass() -> None:
+    grid = make_k_grid(REALISTIC)
+    assert svi_cdf(REALISTIC, [grid[0]])[0] < 1e-7
+    assert svi_sf(REALISTIC, [grid[-1]])[0] < 1e-10
+
+
+def test_grid_widens_to_cover_quotes() -> None:
+    # quotes beyond the default grid: grid extends 1 ATM sd past each of them
+    k_min, k_max = -35 * ATM_SD, 14 * ATM_SD
+    grid = make_k_grid(REALISTIC, k_min_quoted=k_min, k_max_quoted=k_max)
+    assert grid.shape == (2001,)
+    assert grid[0] == pytest.approx(k_min - ATM_SD)
+    assert grid[-1] == pytest.approx(k_max + ATM_SD)
+
+
+def test_grid_unchanged_when_quotes_inside() -> None:
+    default = make_k_grid(REALISTIC)
+    grid = make_k_grid(REALISTIC, k_min_quoted=-5 * ATM_SD, k_max_quoted=5 * ATM_SD)
+    np.testing.assert_array_equal(grid, default)
+
+
+def test_grid_one_sided_quotes() -> None:
+    grid = make_k_grid(REALISTIC, k_min_quoted=-30 * ATM_SD)
+    assert grid[0] == pytest.approx(-31 * ATM_SD)
+    assert grid[-1] == pytest.approx(10 * ATM_SD)
+
+
+@pytest.mark.parametrize(
+    ("n_sd", "n_points", "n_sd_down"),
+    [(0.0, 101, None), (-1.0, 101, None), (5.0, 2, None), (5.0, 101, 0.0)],
+)
+def test_grid_rejects_bad_arguments(
+    n_sd: float, n_points: int, n_sd_down: float | None
+) -> None:
     with pytest.raises(ValueError):
-        make_k_grid(REALISTIC, n_sd=n_sd, n_points=n_points)
+        make_k_grid(REALISTIC, n_sd=n_sd, n_points=n_points, n_sd_down=n_sd_down)
+
+
+@pytest.mark.parametrize(
+    ("k_min", "k_max"), [(0.1, -0.1), (np.nan, None), (None, np.inf)]
+)
+def test_grid_rejects_bad_quoted_range(
+    k_min: float | None, k_max: float | None
+) -> None:
+    with pytest.raises(ValueError):
+        make_k_grid(REALISTIC, k_min_quoted=k_min, k_max_quoted=k_max)
 
 
 def test_grid_rejects_non_positive_atm_variance() -> None:
@@ -151,20 +201,51 @@ def test_sf_accurate_in_far_right_tail() -> None:
         epsrel=1e-12,
         limit=1000,
     )
-    assert 1 - svi_cdf(REALISTIC, [k])[0] < 1e-15  # 1 - cdf has lost everything
+    assert np.isnan(svi_cdf(REALISTIC, [k])[0])  # cdf rounds to 1: NaN
     assert svi_sf(REALISTIC, [k])[0] == pytest.approx(exact, rel=1e-8)
 
 
-@pytest.mark.parametrize("k", [-50.0, -5.0, 5.0, 50.0])
-def test_cdf_and_sf_strictly_inside_unit_interval(k: float) -> None:
-    # the PIT u = cdf(X) must never be exactly 0 or 1, even for huge moves
-    for value in (svi_cdf(REALISTIC, [k])[0], svi_sf(REALISTIC, [k])[0]):
-        assert 0.0 < value < 1.0
+def _raw_cdf_sf(params: SVIParams, k: FloatArray) -> tuple[FloatArray, FloatArray]:
+    """Closed-form cdf and sf without the (0, 1) check."""
+    w = svi_w(params, k)
+    w1, _ = svi_w_derivatives(params, k)
+    d2 = -k / np.sqrt(w) - np.sqrt(w) / 2
+    wing = norm.pdf(d2) * w1 / (2 * np.sqrt(w))
+    return norm.cdf(-d2) + wing, norm.cdf(d2) - wing
+
+
+def test_cdf_and_sf_are_nan_exactly_outside_unit_interval() -> None:
+    # the PIT u = cdf(X) is either strictly inside (0, 1) or NaN (event dropped)
+    k = np.linspace(-80 * ATM_SD, 80 * ATM_SD, 4001)
+    raw_cdf, raw_sf = _raw_cdf_sf(REALISTIC, k)
+    for value, raw in (
+        (svi_cdf(REALISTIC, k), raw_cdf),
+        (svi_sf(REALISTIC, k), raw_sf),
+    ):
+        inside = (raw > 0) & (raw < 1)
+        assert np.all(np.isnan(value[~inside]))
+        np.testing.assert_array_equal(value[inside], raw[inside])
+        assert np.all((value[inside] > 0) & (value[inside] < 1))
+    # both cases occur on this range: cdf rounds to 1 far right, sf far left
+    assert np.isnan(svi_cdf(REALISTIC, [60 * ATM_SD])[0])
+    assert np.isnan(svi_sf(REALISTIC, [-60 * ATM_SD])[0])
+
+
+def test_cdf_and_sf_nan_for_arbitrage_params() -> None:
+    # g < 0 (see test_density_negative_for_arbitrage_params): the closed form
+    # gives cdf < 0 and sf > 1 near the money, both returned as NaN, not clipped
+    bad = SVIParams(a=0.0, b=1.0, rho=-0.9, m=0.0, sigma=0.05, T=0.1)
+    k = np.array([-0.04])
+    raw_cdf, raw_sf = _raw_cdf_sf(bad, k)
+    assert raw_cdf[0] < 0 and raw_sf[0] > 1
+    assert np.isnan(svi_cdf(bad, k)[0])
+    assert np.isnan(svi_sf(bad, k)[0])
 
 
 def test_cdf_accepts_scalars_and_lists() -> None:
     assert svi_cdf(REALISTIC, 0.0).shape == ()
     assert svi_cdf(REALISTIC, [0.0, 0.01]).shape == (2,)
+    assert np.isnan(svi_cdf(REALISTIC, 60 * ATM_SD))  # NaN for scalars too
 
 
 # ---------- end to end: known model -> IV -> SVI fit -> density ----------
