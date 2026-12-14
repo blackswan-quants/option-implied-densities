@@ -66,7 +66,7 @@ class DensityResult:
     # density of x = ln(S_T / F)
     k_grid: FloatArray  # increasing grid of k
     q: FloatArray  # q(k) on k_grid, integrates to ~1
-    cdf: DistFn  # Q(x <= k), any k, values strictly in (0, 1)
+    cdf: DistFn  # Q(x <= k), any k, in (0, 1); NaN where the formula leaves (0, 1)
     sf: DistFn  # Q(x > k), computed directly (not 1 - cdf)
     ppf: DistFn | None  # inverse cdf, ppf(p) -> k (optional, for quantiles / IQR)
 
