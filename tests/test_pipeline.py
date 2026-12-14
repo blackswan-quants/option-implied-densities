@@ -89,11 +89,22 @@ def test_bs_ppf_matches_normal_quantiles(bs: DensityResult) -> None:
     np.testing.assert_allclose(k, norm.ppf(p, loc=mu, scale=sd), atol=1e-9)
 
 
-def test_ppf_widens_the_bracket_beyond_the_grid(bs: DensityResult) -> None:
-    # the grid ends at -10 sd, where the cdf is about 8e-24 > 1e-30
+def test_ppf_widens_the_bracket_beyond_the_quoted_range(bs: DensityResult) -> None:
+    # the quotes end at about -5 sd, the quantile of 1e-30 is at about -11 sd
     k = _ppf(bs)(1e-30)
-    assert k < bs.k_grid[0]
+    assert k < bs.k_min_quoted
     assert bs.cdf(k) == pytest.approx(1e-30, rel=1e-6)
+
+
+def test_ppf_raises_where_the_cdf_underflows(bs: DensityResult) -> None:
+    # the cdf is NaN (exactly 0) before the bracket can reach this quantile
+    with pytest.raises(ValueError, match="could not bracket"):
+        _ppf(bs)(1e-320)
+
+
+def test_k_grid_covers_the_quoted_range(bs: DensityResult) -> None:
+    assert bs.k_grid[0] <= bs.k_min_quoted
+    assert bs.k_grid[-1] >= bs.k_max_quoted
 
 
 @pytest.mark.parametrize("p", [0.0, 1.0])

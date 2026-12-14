@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 
 import numpy as np
@@ -24,38 +25,55 @@ def _make_ppf(params: SVIParams, k_lo: float, k_hi: float) -> DistFn:
     """Build the inverse of svi_cdf by root finding.
 
     For each p, solves svi_cdf(k) = p with brentq. The bracket starts at
-    [k_lo, k_hi] and is widened by its own width on both sides until
+    [k_lo, k_hi], the quoted range, where the cdf is well inside (0, 1). Each
+    end is widened on its own side, by the starting width, until
     cdf(k_lo) <= p <= cdf(k_hi). brentq needs only this change of sign, not a
     monotone cdf, so it also works when the cdf decreases slightly because of
     an accepted tiny butterfly arbitrage (see DensityResult.is_ok).
+
+    svi_cdf is NaN where the formula leaves (0, 1), e.g. where it underflows
+    to exactly 0 or 1 far in the wings: if the bracket reaches such a point
+    before containing p, the quantile is out of reach and ValueError is
+    raised.
 
     Parameters
     ----------
     params : SVIParams
         SVI parameters.
     k_lo, k_hi : float
-        Starting bracket, usually the ends of the k grid.
+        Starting bracket, the smallest and largest k used in the fit.
 
     Returns
     -------
     DistFn
         ppf(p) -> k, for p strictly in (0, 1); array in, array out.
     """
+    if not k_lo < k_hi:
+        raise ValueError("k_lo must be smaller than k_hi")
     width = k_hi - k_lo
 
     def cdf_at(k: float) -> float:
         return float(svi_cdf(params, k))
 
+    def widen(k: float, step: float, inside: Callable[[float], bool]) -> float:
+        for _ in range(_PPF_MAX_WIDENINGS):
+            c = cdf_at(k)
+            if not np.isfinite(c):
+                break
+            if inside(c):
+                return k
+            k += step
+        raise ValueError("could not bracket the quantile")
+
     def ppf_scalar(p: float) -> float:
         if not 0.0 < p < 1.0:
             raise ValueError(f"p must be strictly between 0 and 1, got {p}")
-        a, b = k_lo, k_hi
-        for _ in range(_PPF_MAX_WIDENINGS):
-            if cdf_at(a) <= p <= cdf_at(b):
-                return float(brentq(lambda k: cdf_at(k) - p, a, b, xtol=_PPF_XTOL))
-            a -= width
-            b += width
-        raise ValueError(f"could not bracket the quantile p = {p}")
+        try:
+            a = widen(k_lo, -width, lambda c: c <= p)
+            b = widen(k_hi, width, lambda c: c >= p)
+        except ValueError:
+            raise ValueError(f"could not bracket the quantile p = {p}") from None
+        return float(brentq(lambda k: cdf_at(k) - p, a, b, xtol=_PPF_XTOL))
 
     def ppf(p: npt.ArrayLike) -> FloatArray:
         p_arr = np.asarray(p, dtype=np.float64)
@@ -91,7 +109,8 @@ def run_pipeline(
       k_max_quoted refer to these quotes.
     - svi_rmse_iv is the unweighted RMSE between the SVI vol
       sqrt(w_svi(k) / T) and the market vol, on the quotes of the fit.
-    - ppf inverts svi_cdf with brentq.
+    - The k grid covers the quoted range (see make_k_grid).
+    - ppf inverts svi_cdf with brentq, starting from the quoted range.
 
     Errors are not caught: ValueError (bad inputs, fewer than 5 usable
     quotes) and SVIFitError (no convergence) reach the caller, which records
@@ -147,7 +166,15 @@ def run_pipeline(
     svi_rmse_iv = float(np.sqrt(np.mean((iv_fit - iv_mkt) ** 2)))
 
     # density on the grid and its checks
-    k_grid = make_k_grid(params, n_sd=n_sd, n_points=n_points)
+    k_min_quoted = float(k.min())
+    k_max_quoted = float(k.max())
+    k_grid = make_k_grid(
+        params,
+        n_sd=n_sd,
+        n_points=n_points,
+        k_min_quoted=k_min_quoted,
+        k_max_quoted=k_max_quoted,
+    )
     q = density(params, k_grid)
     g_min = float(np.min(svi_g(params, k_grid)))
     mass_in_grid = float(np.trapezoid(q, k_grid))
@@ -168,10 +195,10 @@ def run_pipeline(
         q=q,
         cdf=cdf,
         sf=sf,
-        ppf=_make_ppf(params, float(k_grid[0]), float(k_grid[-1])),
+        ppf=_make_ppf(params, k_min_quoted, k_max_quoted),
         atm_quotes=atm,
-        k_min_quoted=float(k.min()),
-        k_max_quoted=float(k.max()),
+        k_min_quoted=k_min_quoted,
+        k_max_quoted=k_max_quoted,
         svi_params=params,
         svi_rmse_iv=svi_rmse_iv,
         g_min=g_min,
