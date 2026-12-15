@@ -246,3 +246,83 @@ def test_invalid_sigma_min_raises(bad: float) -> None:
     k, w, t = _noisy_flat_smile(K_NOISY)
     with pytest.raises(ValueError, match="sigma_min"):
         fit_svi(k, w, np.ones_like(k), t, sigma_min=bad)
+
+
+# ---------- g >= 0 constraint (butterfly arbitrage outside the quotes) ----------
+
+
+def _arbitrage_outside_quotes() -> tuple[SVIParams, FloatArray, FloatArray, float]:
+    """1-day smile with g >= 0 on the quotes but g < 0 just past them.
+
+    In ATM sd units: b = 1, rho = -0.7, m = 0.5, sigma = 1.5 and a < 0. Quotes
+    from -4 to +3 sd; g dips to about -0.011 between +3.6 and +5.7 sd, where
+    an unconstrained fit is free.
+    """
+    t = 1 / 365
+    s = 0.15 * np.sqrt(t)
+    b, rho, m, sig = 1.0, -0.7, 0.5, 1.5
+    a = 1.0 - b * (rho * (-m) + np.sqrt(m**2 + sig**2))
+    p = SVIParams(a=s * s * a, b=s * b, rho=rho, m=s * m, sigma=s * sig, T=t)
+    k = np.linspace(-4 * s, 3 * s, 36)
+    return p, k, svi_w(p, k), t
+
+
+def test_arbitrage_case_is_outside_the_quotes() -> None:
+    p, k, _, _ = _arbitrage_outside_quotes()
+    s = np.sqrt(float(svi_w(p, 0.0)))
+    assert np.min(svi_g(p, k)) > 0
+    assert np.min(svi_g(p, np.linspace(3.6 * s, 5.7 * s, 50))) < -0.005
+
+
+def test_unconstrained_fit_copies_the_arbitrage() -> None:
+    _, k, w, t = _arbitrage_outside_quotes()
+    fitted = fit_svi(k, w, np.ones_like(k), t, g_floor=None)
+    grid = make_k_grid(fitted, k_min_quoted=k.min(), k_max_quoted=k.max())
+    assert np.min(svi_g(fitted, grid)) < -0.005
+
+
+def test_g_constraint_removes_arbitrage_outside_quotes() -> None:
+    _, k, w, t = _arbitrage_outside_quotes()
+    fitted = fit_svi(k, w, np.ones_like(k), t)
+    grid = make_k_grid(fitted, k_min_quoted=k.min(), k_max_quoted=k.max())
+    assert np.min(svi_g(fitted, grid)) >= 0.0
+    # also far beyond k_grid: no grid point is needed there
+    s = np.sqrt(float(svi_w(fitted, 0.0)))
+    assert np.min(svi_g(fitted, np.linspace(-500 * s, 500 * s, 100001))) >= 0.0
+    # the price: a slightly worse fit, here about 0.1 vol point
+    rmse_iv = np.sqrt(np.mean((np.sqrt(svi_w(fitted, k) / t) - np.sqrt(w / t)) ** 2))
+    assert rmse_iv < 0.002
+
+
+def test_g_constraint_matches_svi_g() -> None:
+    # the floor holds on the fit's own grid points, so the rescaled g used in
+    # the constraint is the same function as svi_g
+    _, k, w, t = _arbitrage_outside_quotes()
+    floor = 0.05
+    fitted = fit_svi(k, w, np.ones_like(k), t, g_floor=floor, g_n_points=200)
+    s = np.sqrt(float(np.interp(0.0, k, w)))
+    kg = np.linspace(-25 * s, 12 * s, 200)
+    assert np.min(svi_g(fitted, kg)) >= floor - 1e-6
+
+
+def test_g_constraint_inactive_fit_unchanged() -> None:
+    # no arbitrage in the data (g >= 0.24 everywhere): the constraint is slack
+    w = svi_w(TRUE, K_GRID)
+    p_default = fit_svi(K_GRID, w, np.ones_like(K_GRID), T)
+    p_free = fit_svi(K_GRID, w, np.ones_like(K_GRID), T, g_floor=None)
+    np.testing.assert_allclose(as_array(p_default), as_array(p_free), atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"g_floor": -1e-3},
+        {"g_floor": np.nan},
+        {"g_sd_range": (1.0, 12.0)},
+        {"g_sd_range": (-25.0, -1.0)},
+        {"g_n_points": 1},
+    ],
+)
+def test_invalid_g_constraint_args_raise(kwargs: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="g_"):
+        fit_svi(K_GRID, svi_w(TRUE, K_GRID), np.ones_like(K_GRID), T, **kwargs)
