@@ -17,6 +17,7 @@ import pandas as pd
 
 from oid.data.databento import load_event_chain
 from oid.data.rates import rate_at
+from oid.density.mixture import MixtureFitError
 from oid.density.svi import SVIFitError
 from oid.pipeline import run_pipeline
 from oid.types import DensityResult
@@ -26,7 +27,8 @@ class EventDataError(Exception):
     """The data of an event cannot be used: missing file, bad chain or rate.
 
     Kept apart from the fit errors of ``run_pipeline`` (ValueError,
-    SVIFitError), so that the event loop can tell the two reasons apart.
+    SVIFitError, MixtureFitError), so that the event loop can tell the two
+    reasons apart.
     """
 
 
@@ -55,7 +57,7 @@ def run_event(
         found in the file.
     **pipeline_kwargs
         Passed to ``run_pipeline`` (max_rel_spread, min_bid, weighting, n_sd,
-        n_points).
+        n_points, model, n_components).
 
     Returns
     -------
@@ -67,7 +69,7 @@ def run_event(
     EventDataError
         If the chain file is missing or unusable, the expiry does not match
         or no recent rate is available.
-    ValueError, SVIFitError
+    ValueError, SVIFitError, MixtureFitError
         From ``run_pipeline``, when the fit fails.
     """
     # 1. data: chain snapshot and rate
@@ -117,7 +119,8 @@ def run_events(
 
     - ``"skipped"``: data_status is not ``"available"``, nothing is run;
     - ``"data"``: EventDataError (missing file, bad chain, no rate);
-    - ``"fit"``: ValueError or SVIFitError from run_pipeline;
+    - ``"fit"``: ValueError, SVIFitError or MixtureFitError from
+      run_pipeline;
     - ``"not_ok"``: the fit ran but ``is_ok`` is False;
     - ``"ok"``: usable.
 
@@ -176,7 +179,7 @@ def run_events(
             )
         except EventDataError as e:
             row.update(status="data", reason=str(e))
-        except (ValueError, SVIFitError) as e:
+        except (ValueError, SVIFitError, MixtureFitError) as e:
             row.update(status="fit", reason=f"{type(e).__name__}: {e}")
         else:
             results[event_id] = res

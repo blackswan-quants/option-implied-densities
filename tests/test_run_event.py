@@ -101,6 +101,20 @@ def test_run_event_passes_kwargs_to_the_pipeline(chains_dir: Path) -> None:
     assert res.k_grid.size == 501
 
 
+def test_run_event_mixture_model(chains_dir: Path) -> None:
+    res = run_event(EVENT_ID, chains_dir, _rates(), model="mixture")
+    assert res.model == "mixture"
+    assert res.mixture_params is not None
+    assert res.is_ok()
+
+
+def test_run_events_mixture_model(chains_dir: Path) -> None:
+    summary, results = run_events(_events(), chains_dir, _rates(), model="mixture")
+    assert summary["status"].tolist() == ["ok"]
+    assert np.isnan(summary["g_min"].iloc[0])
+    assert results[EVENT_ID].model == "mixture"
+
+
 def test_missing_file_is_a_data_error(tmp_path: Path) -> None:
     with pytest.raises(EventDataError, match="FileNotFoundError"):
         run_event(EVENT_ID, tmp_path, _rates())

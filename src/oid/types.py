@@ -49,11 +49,75 @@ class SVIParams:
     T: float
 
 
+@dataclass(frozen=True)
+class MixtureParams:
+    """Mixture of n lognormals for one expiry (Bahra 1997, Melick-Thomas 1997).
+
+    x = ln(S_T / F) is a mixture of n normals (n = 2 or 3 in practice):
+
+        x ~ sum_i weights[i] N(mus[i], sds[i]**2)
+
+    so S_T is a mixture of lognormals, and every option price is the
+    weighted average of n Black prices, one per component forward
+    F_i = F exp(mus[i] + sds[i]**2 / 2). The mean of S_T is the forward,
+    E[exp(x)] = 1:
+
+        sum_i weights[i] exp(mus[i] + sds[i]**2 / 2) = 1.
+
+    sds are total standard deviations (annual vol * sqrt(T)), not annual
+    vols. Components are ordered by their forward (component 0 is the most
+    "down" one), ties by sd. When the density is simpler than the model,
+    components can collapse (same forward and sd) or sit at the weight
+    bound: their weights are then not interpretable.
+    """
+
+    weights: tuple[float, ...]  # sum to 1, each > 0
+    mus: tuple[float, ...]  # mean of x in each component
+    sds: tuple[float, ...]  # sd of x in each component, > 0
+    T: float  # years
+
+    @property
+    def n(self) -> int:
+        """Number of components."""
+        return len(self.weights)
+
+    @property
+    def log_forwards(self) -> tuple[float, ...]:
+        """ln(F_i / F) = mus[i] + sds[i]**2 / 2 of each component."""
+        return tuple(m + s * s / 2 for m, s in zip(self.mus, self.sds, strict=True))
+
+    @property
+    def vols(self) -> tuple[float, ...]:
+        """Annual vol of each component, sds[i] / sqrt(T)."""
+        return tuple(s / self.T**0.5 for s in self.sds)
+
+    @property
+    def jump(self) -> float:
+        """Log-distance between the forwards of the two heaviest components.
+
+        The size of the priced jump when the density is bimodal; the light
+        components (e.g. a wide one for the left tail) are left out.
+        """
+        if self.n < 2:
+            return 0.0
+        top = sorted(range(self.n), key=lambda i: self.weights[i])[-2:]
+        f = self.log_forwards
+        return abs(f[top[0]] - f[top[1]])
+
+
 @dataclass
 class DensityResult:
     """Output of run_pipeline for one snapshot (one chain, one expiry).
 
     This is what part B uses for H1 and H2.
+
+    model says which model was fitted: "svi" (default) or "mixture" (two
+    lognormals). Exactly one of svi_params and mixture_params is set. The
+    fit-quality fields keep their names for both models: svi_rmse_iv is the
+    RMSE in vol of the fitted model, computed the same way for both. g_min
+    is only defined for SVI; a mixture has no butterfly arbitrage by
+    construction (its density is a sum of positive terms), so g_min is NaN
+    and is_ok skips that check.
     """
 
     # snapshot
@@ -74,15 +138,19 @@ class DensityResult:
     # 2 rows, the strikes just below and just above F. Columns: strike,
     # call_bid, call_ask, call_mid, put_bid, put_ask, put_mid
     atm_quotes: pd.DataFrame
-    k_min_quoted: float  # smallest k actually used in the SVI fit
-    k_max_quoted: float  # largest k actually used in the SVI fit
+    k_min_quoted: float  # smallest k actually used in the fit
+    k_max_quoted: float  # largest k actually used in the fit
 
     # fit quality
-    svi_params: SVIParams
+    svi_params: SVIParams | None  # None when model == "mixture"
     svi_rmse_iv: float  # RMSE fitted vs market implied vol (0.01 = 1 vol point)
-    g_min: float  # min of g(k) on k_grid, must be >= 0 (no butterfly arbitrage)
+    g_min: float  # min of g(k) on k_grid, >= 0 (no butterfly arb.); NaN for mixture
     mass_in_grid: float  # integral of q over k_grid, should be close to 1
     n_quotes: int  # number of OTM quotes used in the fit
+
+    # model
+    model: str = "svi"  # "svi" or "mixture"
+    mixture_params: MixtureParams | None = None  # set when model == "mixture"
 
     def is_ok(
         self,
@@ -95,7 +163,8 @@ class DensityResult:
         Three checks, in this order:
 
         1. fit quality: svi_rmse_iv is finite and <= max_rmse_iv;
-        2. butterfly arbitrage: g_min >= -g_tol;
+        2. butterfly arbitrage: g_min >= -g_tol (SVI only, skipped for the
+           mixture, which has no arbitrage by construction);
         3. density on the grid, with check_density: finite values,
            non-negative, mass within 1 - min_mass of one (both sides).
 
@@ -122,7 +191,8 @@ class DensityResult:
         """
         if not (np.isfinite(self.svi_rmse_iv) and self.svi_rmse_iv <= max_rmse_iv):
             return False
-        if not self.g_min >= -g_tol:  # also False when g_min is NaN
+        # also False when g_min is NaN
+        if self.model != "mixture" and not self.g_min >= -g_tol:
             return False
         # after check 2, only accepted arbitrage is set to zero (NaN is kept)
         q = np.maximum(self.q, 0.0)

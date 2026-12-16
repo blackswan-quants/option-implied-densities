@@ -108,3 +108,11 @@ def test_thresholds_are_arguments() -> None:
     res = _result(svi_rmse_iv=0.02, g_min=-1e-6)
     assert not res.is_ok()
     assert res.is_ok(max_rmse_iv=0.03, g_tol=1e-5)
+
+
+def test_mixture_skips_the_g_check() -> None:
+    # a mixture has no butterfly arbitrage by construction: g_min is NaN
+    res = _result(svi_params=None, model="mixture", g_min=np.nan)
+    assert res.is_ok()
+    assert not replace(res, svi_rmse_iv=0.02).is_ok()
+    assert not replace(res, svi_rmse_iv=np.nan).is_ok()

@@ -28,6 +28,16 @@ Chain format (pandas DataFrame, one row per option):
 
 from oid.data.chain import clean_chain, time_to_expiry
 from oid.density.distribution import density, make_k_grid, svi_cdf, svi_sf
+from oid.density.mixture import (
+    fit_mixture,
+    make_mixture_k_grid,
+    mixture_cdf,
+    mixture_density,
+    mixture_implied_w,
+    mixture_otm_prices,
+    mixture_ppf,
+    mixture_sf,
+)
 from oid.density.svi import fit_svi, svi_g, svi_w, svi_w_derivatives
 from oid.evaluation.synthetic import make_synthetic_chain
 from oid.pipeline import run_pipeline
@@ -38,6 +48,7 @@ from oid.types import (
     DensityResult,
     DistFn,
     FloatArray,
+    MixtureParams,
     SVIParams,
 )
 
@@ -46,15 +57,24 @@ __all__ = [
     "DensityResult",
     "DistFn",
     "FloatArray",
+    "MixtureParams",
     "SVIParams",
     "atm_quotes",
     "clean_chain",
     "density",
+    "fit_mixture",
     "fit_svi",
     "implied_forward",
     "implied_vols",
     "make_k_grid",
+    "make_mixture_k_grid",
     "make_synthetic_chain",
+    "mixture_cdf",
+    "mixture_density",
+    "mixture_implied_w",
+    "mixture_otm_prices",
+    "mixture_ppf",
+    "mixture_sf",
     "run_pipeline",
     "svi_cdf",
     "svi_g",
