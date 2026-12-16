@@ -22,6 +22,9 @@ def fit_svi(
     T: float,
     *,
     sigma_min: float | None = None,
+    g_floor: float | None = 1e-3,
+    g_sd_range: tuple[float, float] = (-25.0, 12.0),
+    g_n_points: int = 400,
 ) -> SVIParams:
     """Fit raw SVI to total variance w(k) by weighted least squares.
 
@@ -34,6 +37,17 @@ def fit_svi(
     vertex narrower than the spacing is not identified by the data, so on
     noisy quotes sigma could fall to ~0. That puts a kink in w at k = m and,
     since w''(m) = b / sigma, a needle in the density there.
+
+    The fit also requires g(k) >= g_floor (no butterfly arbitrage) on a
+    fixed grid of g_n_points points over g_sd_range ATM standard deviations,
+    widened to cover the quotes with a margin of one ATM sd. Without it the
+    fit is free outside the quotes: it extrapolates the wings, and when a
+    wing is steep in ATM sd units (slope b(1 +/- rho) / sqrt(w_atm) above
+    about 2) g goes negative just past the last quote. The grid is wider
+    than make_k_grid's (k_grid is built after the fit), and g_floor > 0
+    keeps g from dipping below 0 between grid points. Lee's bound
+    b(1 + |rho|) <= 2 alone does not prevent this: at expiries of hours or
+    days it allows wing slopes of hundreds of ATM sd units.
 
     Parameters
     ----------
@@ -49,6 +63,13 @@ def fit_svi(
         Lower bound on sigma, in units of k. None means the median spacing
         between consecutive quoted k, the narrowest vertex the quotes can
         resolve.
+    g_floor : float or None
+        Lower bound on g on the constraint grid. None turns the constraint
+        off (the fit can then have butterfly arbitrage).
+    g_sd_range : tuple of float
+        Range of the constraint grid, in ATM standard deviations sqrt(w_atm).
+    g_n_points : int
+        Number of points of the constraint grid.
 
     Returns
     -------
@@ -79,6 +100,12 @@ def fit_svi(
         sigma_min = float(np.median(np.diff(np.unique(k))))
     if not (np.isfinite(sigma_min) and sigma_min > 0):
         raise ValueError("sigma_min must be positive and finite")
+    if g_floor is not None and not (np.isfinite(g_floor) and g_floor >= 0):
+        raise ValueError("g_floor must be finite and >= 0, or None")
+    if not g_sd_range[0] < 0 < g_sd_range[1]:
+        raise ValueError("g_sd_range must contain 0")
+    if g_n_points < 2:
+        raise ValueError("g_n_points must be at least 2")
 
     # rescale: ATM total variance and ATM std dev
     order = np.argsort(k)
@@ -97,6 +124,25 @@ def fit_svi(
     def objective(x: FloatArray) -> float:
         return float(np.mean(wn * (w_scaled(x) - wt) ** 2))
 
+    def g_scaled(x: FloatArray, kg: FloatArray) -> FloatArray:
+        # g in rescaled units, with wt' and wt'' derivatives in kt: every
+        # term is scale-free except w'**2 / 16, which becomes s**2 wt'**2 / 16
+        a, b, rho, m, sigma = x
+        d = kg - m
+        r = np.sqrt(d * d + sigma * sigma)
+        # w <= 0 can only happen at infeasible iterates; flooring it makes g
+        # very negative there, which pushes the optimiser back
+        wg = np.maximum(a + b * (rho * d + r), 1e-12)
+        w1 = b * (rho + d / r)
+        w2 = b * sigma * sigma / r**3
+        out: FloatArray = (
+            (1 - kg * w1 / (2 * wg)) ** 2
+            - w1 * w1 / (4 * wg)
+            - s * s * w1 * w1 / 16
+            + w2 / 2
+        )
+        return out
+
     constraints: list[dict[str, Any]] = [
         {"type": "ineq", "fun": lambda x: x[0] + x[1] * x[4] * np.sqrt(1 - x[2] ** 2)},
         # Lee bounds on the original b = s*b~
@@ -105,6 +151,14 @@ def fit_svi(
     ]
     kt_min, kt_max = float(kt.min()), float(kt.max())
     span = kt_max - kt_min
+    if g_floor is not None:
+        kg = np.linspace(
+            min(g_sd_range[0], kt_min - 1.0),
+            max(g_sd_range[1], kt_max + 1.0),
+            g_n_points,
+        )
+        floor = float(g_floor)
+        constraints.append({"type": "ineq", "fun": lambda x: g_scaled(x, kg) - floor})
     wt_max = float(wt.max())
     sigma_lo = sigma_min / s
     if not sigma_lo < 2.0 * span:

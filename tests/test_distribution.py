@@ -106,6 +106,49 @@ def test_grid_rejects_bad_quoted_range(
         make_k_grid(REALISTIC, k_min_quoted=k_min, k_max_quoted=k_max)
 
 
+def steep_params(t: float = 1 / 365, atm_vol: float = 0.15) -> SVIParams:
+    """1-day smile with wing slopes of 2.6 and 1.4 ATM sd units, no arbitrage.
+
+    g >= 0.02 everywhere, but the tails decay slowly: about 0.12% of the
+    mass lies beyond each end of the old -20/+10 sd grid.
+    """
+    s = atm_vol * np.sqrt(t)
+    b, rho, m, sig = 2.0, -0.3, 0.0, 1.0
+    a = 1.0 - b * (rho * (-m) + np.sqrt(m**2 + sig**2))
+    return SVIParams(a=s * s * a, b=s * b, rho=rho, m=s * m, sigma=s * sig, T=t)
+
+
+def test_fixed_grid_misses_mass_with_steep_wings() -> None:
+    p = steep_params()
+    grid = make_k_grid(p, tail_mass=None)
+    assert grid[0] == pytest.approx(-20 * np.sqrt(svi_w(p, [0.0])[0]))
+    assert np.trapezoid(density(p, grid), grid) < 0.999  # fails is_ok's mass check
+
+
+def test_grid_widens_until_tails_are_negligible() -> None:
+    p = steep_params()
+    tail_mass = 1e-5
+    grid = make_k_grid(p, tail_mass=tail_mass)
+    assert grid.shape == (2001,)
+    assert svi_cdf(p, [grid[0]])[0] <= tail_mass
+    assert svi_sf(p, [grid[-1]])[0] <= tail_mass
+    mass = check_density(grid, density(p, grid), mass_tol=1e-4)
+    assert mass == pytest.approx(1.0, abs=3 * tail_mass)
+
+
+def test_grid_tail_widening_inactive_for_thin_tails() -> None:
+    # the default ends already hold less than 1e-5 of mass: nothing moves
+    np.testing.assert_array_equal(
+        make_k_grid(REALISTIC), make_k_grid(REALISTIC, tail_mass=None)
+    )
+
+
+@pytest.mark.parametrize("tail_mass", [0.0, -1e-5, 0.5, np.nan])
+def test_grid_rejects_bad_tail_mass(tail_mass: float) -> None:
+    with pytest.raises(ValueError, match="tail_mass"):
+        make_k_grid(REALISTIC, tail_mass=tail_mass)
+
+
 def test_grid_rejects_non_positive_atm_variance() -> None:
     bad = SVIParams(a=-0.01, b=0.0, rho=0.0, m=0.0, sigma=0.1, T=0.1)
     with pytest.raises(ValueError):

@@ -7,7 +7,7 @@ import numpy.typing as npt
 from scipy.stats import norm
 
 from oid.density.svi import svi_g, svi_w, svi_w_derivatives
-from oid.types import FloatArray, SVIParams
+from oid.types import DistFn, FloatArray, SVIParams
 
 
 def _w_and_d2(params: SVIParams, k: npt.ArrayLike) -> tuple[FloatArray, FloatArray]:
@@ -28,6 +28,25 @@ def _wing_term(params: SVIParams, k: npt.ArrayLike, d2: FloatArray) -> FloatArra
     return np.asarray(norm.pdf(d2) * w1 / (2 * np.sqrt(w)), dtype=float)
 
 
+_MAX_GRID_SD = 2000.0  # widest grid end, in ATM standard deviations
+
+
+def _widen_to_tail(
+    tail: DistFn, k_end: float, direction: float, atm_sd: float, tail_mass: float
+) -> float:
+    """Move k_end outwards until the mass beyond it is at most tail_mass.
+
+    Steps start at 10 ATM sd and grow by half each time, up to _MAX_GRID_SD.
+    A NaN tail (the closed form rounds to 0 in the far tail) also stops.
+    """
+    step = 10.0 * atm_sd
+    limit = _MAX_GRID_SD * atm_sd
+    while float(tail(k_end)) > tail_mass and abs(k_end) < limit:
+        k_end = direction * min(abs(k_end) + step, limit)
+        step *= 1.5
+    return k_end
+
+
 def make_k_grid(
     params: SVIParams,
     n_sd: float = 10.0,
@@ -36,6 +55,7 @@ def make_k_grid(
     n_sd_down: float | None = None,
     k_min_quoted: float | None = None,
     k_max_quoted: float | None = None,
+    tail_mass: float | None = 1e-5,
 ) -> FloatArray:
     """Uniform k grid from -n_sd_down to +n_sd ATM standard deviations.
 
@@ -44,6 +64,13 @@ def make_k_grid(
     far on the downside, from -2 * n_sd to +n_sd ATM sd. If the quoted range is
     given, the grid is also widened to cover it with one ATM sd of margin on
     each side, so every quote used in the fit lies inside the grid.
+
+    Each end is then moved outwards until the mass beyond it, svi_cdf at the
+    left end and svi_sf at the right end, is at most tail_mass (up to 2000
+    ATM sd). On short expiries the fitted wings can be steep in ATM sd units,
+    and the tails then decay slowly: with wing slopes of 2 to 3 ATM sd units
+    the default -20/+10 sd grid misses 0.1 to 0.5% of the mass. n_points
+    stays the same, so a wider grid is coarser.
 
     Parameters
     ----------
@@ -57,6 +84,9 @@ def make_k_grid(
         Downside half-width, in ATM standard deviations. None means 2 * n_sd.
     k_min_quoted, k_max_quoted : float or None
         Smallest and largest k used in the SVI fit (see DensityResult).
+    tail_mass : float or None
+        Largest mass allowed beyond each end of the grid. None keeps the
+        ends given by n_sd, n_sd_down and the quoted range.
 
     Returns
     -------
@@ -69,6 +99,8 @@ def make_k_grid(
         raise ValueError("n_sd and n_sd_down must be positive")
     if n_points < 3:
         raise ValueError("n_points must be at least 3")
+    if tail_mass is not None and not 0 < tail_mass < 0.5:
+        raise ValueError("tail_mass must be in (0, 0.5), or None")
     for k_quoted in (k_min_quoted, k_max_quoted):
         if k_quoted is not None and not np.isfinite(k_quoted):
             raise ValueError("k_min_quoted and k_max_quoted must be finite")
@@ -88,6 +120,11 @@ def make_k_grid(
         k_lo = min(k_lo, k_min_quoted - atm_sd)
     if k_max_quoted is not None:
         k_hi = max(k_hi, k_max_quoted + atm_sd)
+    if tail_mass is not None:
+        k_lo = _widen_to_tail(
+            lambda k: svi_cdf(params, k), k_lo, -1.0, atm_sd, tail_mass
+        )
+        k_hi = _widen_to_tail(lambda k: svi_sf(params, k), k_hi, 1.0, atm_sd, tail_mass)
     return np.linspace(k_lo, k_hi, n_points)
 
 
